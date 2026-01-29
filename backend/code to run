@@ -1,0 +1,9 @@
+llama server run code 
+& "D:\project 2\Digital-Twin-Health-Assistant\backend\llama.cpp-master\build\bin\Release\llama-server.exe" `
+-m "D:\project 2\Digital-Twin-Health-Assistant\backend\llama.cpp-master\models\mistral-7b-instruct-v0.1.Q4_0.gguf" `
+--n-gpu-layers 0 --ctx-size 512 --port 8080
+
+backend run 
+cd "D:\project 2\Digital-Twin-Health-Assistant\backend"; .\venv\Scripts\activate; uvicorn app.main:app --reload --port 8000
+
+

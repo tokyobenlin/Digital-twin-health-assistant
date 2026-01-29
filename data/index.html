@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Math Bubble Game — Fixed Start & Timer</title>
+<style>
+  body { font-family: Arial, sans-serif; background:#f4f4f4; margin:20px; }
+  .container { max-width:1100px; margin:0 auto; background:#fff; padding:18px; border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,0.08); }
+  h1 { margin-top:0; color:#003f7a; text-align:center; }
+  .controls { display:flex; gap:10px; margin-bottom:12px; align-items:center; justify-content:center; }
+  button { background:#0056b3; color:#fff; border:none; padding:8px 12px; border-radius:6px; cursor:pointer; }
+  button.danger { background:#d9534f; }
+  #bubblesContainer { display:flex; gap:10px; flex-wrap:wrap; padding:10px 0; margin-bottom:12px; justify-content:center; }
+  .bubble {
+    width:150px; min-height:66px; display:flex; flex-direction:column; justify-content:center; align-items:center;
+    border-radius:12px; background:#e9f2ff; border:2px solid #cfe6ff; cursor:pointer; user-select:none; position:relative;
+    box-shadow:0 2px 6px rgba(0,0,0,0.04); font-weight:600; color:#033c6c;
+  }
+  .bubble.selected { background:#f0f8ff; border-color:#b7dbff; }
+  .bubble.revealed-correct { outline:4px solid rgba(46,204,113,0.12); }
+  .bubble.revealed-incorrect { outline:4px solid rgba(255,99,71,0.12); }
+  .order-number { position:absolute; top:8px; right:8px; background:rgba(0,86,179,0.12); color:#003f7a; padding:4px 6px; border-radius:10px; font-size:13px; min-width:20px; text-align:center; }
+  #timer { text-align:center; font-size:20px; margin-bottom:8px; }
+  #result { margin-top:10px; font-weight:700; text-align:center; }
+  .result.correct { color: #1a8a2a; }
+  .result.incorrect { color: #c9302c; }
+  table.results { width:100%; border-collapse:collapse; margin-top:16px; }
+  table.results th, table.results td { border:1px solid #ddd; padding:8px; text-align:left; vertical-align:top; }
+  table.results th { background:#0056b3; color:#fff; }
+  .small { font-size:13px; color:#444; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <h1>Math Bubble Game — Fixed Start & Timer</h1>
+
+    <div id="timer">⏱ 10</div>
+
+    <div id="bubblesContainer" aria-live="polite"></div>
+
+    <div class="controls">
+      <button id="startBtn">Start</button>
+      <button id="stopBtn" class="danger">Stop & Show Full Results</button>
+      <button id="newBtn">New Set (skip)</button>
+    </div>
+
+    <div id="result" class="small">Press Start to begin.</div>
+
+    <!-- Results table will be inserted here -->
+    <div id="fullResultsContainer"></div>
+  </div>
+
+<script>
+/* =========================
+   State & history
+   ========================= */
+const TIME_PER_SET = 10;
+let level = 1;
+let problems = [];            // problems for current visible set (in displayed order)
+let shuffled = [];            // alias for problems (keeps displayed order)
+let selectedOrder = [];       // user's selection for current visible set (array of problem objects)
+let historyResults = [];      // array of snapshots for all completed sets (and snapshots made on Stop)
+let timerTick = null;         // setInterval for countdown
+let timeLeft = TIME_PER_SET;
+let gameRunning = false;
+let setsPlayed = 0;
+
+/* =========================
+   Helpers
+   ========================= */
+function randInt(min,max){ return Math.floor(Math.random()*(max-min+1))+min; }
+function shuffleArray(arr){ const c=[...arr]; for(let i=c.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [c[i],c[j]]=[c[j],c[i]];} return c; }
+
+/* =========================
+   Problem generator (max 5 per set)
+   ========================= */
+function generateProblems(levelParam=1){
+  const count = randInt(3,5); // ensure 3..5 as requested
+  const ops = ['+','-','*','/'];
+  const list = [];
+  for (let i=0;i<count;i++){
+    let a,b,op,expr,ans;
+    op = ops[Math.floor(Math.random()*ops.length)];
+    const range = 8 + levelParam*5;
+    switch(op){
+      case '+':
+        a = randInt(1,range); b = randInt(1,range); ans = a + b; break;
+      case '-':
+        a = randInt(1,range); b = randInt(0,a); ans = a - b; break;
+      case '*':
+        a = randInt(2, Math.max(2,3 + levelParam)); b = randInt(2, Math.max(2,3 + levelParam)); ans = a * b; break;
+      case '/':
+        b = randInt(2, Math.max(2,3 + levelParam)); ans = randInt(1, Math.max(1,3 + levelParam)); a = b * ans; break;
+    }
+    expr = `${a} ${op} ${b}`;
+    if (list.some(p=>p.answer === ans)) { i--; continue; } // ensure unique answers
+    list.push({ id: i, expression: expr, answer: ans });
+  }
+  return list.slice(0,5);
+}
+
+/* =========================
+   Rendering & UI helpers
+   ========================= */
+function renderSet(list){
+  const container = document.getElementById('bubblesContainer');
+  container.innerHTML = '';
+  list.forEach(p=>{
+    const div = document.createElement('div');
+    div.className = 'bubble';
+    div.dataset.id = p.id;
+    div.dataset.answer = p.answer;
+    div.innerHTML = `<div class="expr">${p.expression}</div><div class="order-number"></div>`;
+    div.addEventListener('click', ()=> onBubbleClick(div,p));
+    container.appendChild(div);
+  });
+  updateTimerDisplay();
+}
+
+function updateTimerDisplay(){
+  document.getElementById('timer').textContent = `⏱ ${timeLeft}`;
+}
+
+/* =========================
+   Create a snapshot for history
+   ========================= */
+function makeSnapshot(problemsDisplayed, selectedOrderSnapshot, setIndex){
+  const sorted = [...problemsDisplayed].sort((a,b)=> a.answer - b.answer);
+  const correctOrderExpressions = sorted.map(p=>p.expression);
+  const displayedExpressions = problemsDisplayed.map(p=>p.expression);
+  const selectedExpressions = (selectedOrderSnapshot || []).map(p=>p.expression);
+  const isFullyCorrect = (selectedOrderSnapshot.length === sorted.length) &&
+                         selectedOrderSnapshot.every((p,i) => p.id === sorted[i].id);
+  return {
+    setIndex,
+    displayedExpressions,
+    selectedExpressions,
+    correctOrderExpressions,
+    isFullyCorrect,
+    timestamp: new Date().toLocaleTimeString()
+  };
+}
+
+/* =========================
+   Load a new set (visible)
+   - resets selectedOrder for the new set
+   - increments setsPlayed
+   - resets timeLeft
+   ========================= */
+function loadNewSet(){
+  selectedOrder = [];
+  problems = generateProblems(level);
+  shuffled = shuffleArray(problems);
+  renderSet(shuffled);
+  setsPlayed++;
+  timeLeft = TIME_PER_SET;
+  updateTimerDisplay();
+  document.getElementById('result').textContent = `Set ${setsPlayed} — pick any order (you have ${TIME_PER_SET}s).`;
+}
+
+/* =========================
+   Start the game: begin auto-advance loop
+   ========================= */
+function start(){
+  if (gameRunning) return;
+  // reset history for a fresh run
+  historyResults = [];
+  setsPlayed = 0;
+  gameRunning = true;
+  loadNewSet();
+  startTick();
+}
+
+/* =========================
+   Tick: called once per second
+   - when timeLeft reaches 0: snapshot current set to history and load next set automatically
+   ========================= */
+function startTick(){
+  clearTick();
+  timerTick = setInterval(()=> {
+    timeLeft--;
+    if (timeLeft < 0) timeLeft = 0;
+    updateTimerDisplay();
+    if (timeLeft === 0) {
+      // snapshot current displayed set and user's selection
+      const snapshot = makeSnapshot(shuffled, selectedOrder.slice(), setsPlayed);
+      historyResults.push(snapshot);
+      // move to next set automatically
+      loadNewSet();
+    }
+  }, 1000);
+}
+
+function clearTick(){
+  if (timerTick) { clearInterval(timerTick); timerTick = null; }
+}
+
+/* =========================
+   User clicking bubbles: record/toggle selection (does NOT stop timer)
+   ========================= */
+function onBubbleClick(div, problem){
+  // allowed while gameRunning; if not running, clicks still toggle selection visually (optional)
+  if (!gameRunning) return;
+  const idx = selectedOrder.findIndex(p=>p.id === problem.id);
+  if (idx !== -1) {
+    selectedOrder.splice(idx, 1);
+    div.classList.remove('selected');
+  } else {
+    selectedOrder.push(problem);
+    div.classList.add('selected');
+  }
+  updateOrderNumbers();
+}
+
+/* show order numbers for the currently selected items */
+function updateOrderNumbers(){
+  document.querySelectorAll('.bubble').forEach(b=>{
+    b.querySelector('.order-number').textContent = '';
+    b.classList.remove('selected');
+  });
+  selectedOrder.forEach((p, i) => {
+    const bubble = [...document.querySelectorAll('.bubble')].find(b => parseInt(b.dataset.id,10) === p.id);
+    if (bubble) {
+      bubble.classList.add('selected');
+      bubble.querySelector('.order-number').textContent = i + 1;
+    }
+  });
+}
+
+/* =========================
+   New (skip) : push current snapshot to history (if gameRunning) and load new set
+   ========================= */
+function newSetManual(){
+  if (gameRunning) {
+    const snapshot = makeSnapshot(shuffled, selectedOrder.slice(), setsPlayed);
+    historyResults.push(snapshot);
+  }
+  loadNewSet();
+}
+
+/* =========================
+   Stop: stop tick, snapshot current visible set, push to history, and show full table
+   ========================= */
+function stop(){
+  if (!gameRunning && historyResults.length === 0) {
+    // nothing to show
+    document.getElementById('result').textContent = 'No sets played yet.';
+    return;
+  }
+  // stop
+  clearTick();
+  gameRunning = false;
+  // snapshot current visible set (whether or not user selected)
+  const snapshot = makeSnapshot(shuffled, selectedOrder.slice(), setsPlayed);
+  historyResults.push(snapshot);
+  // show full results table
+  showFullResultsTable(historyResults);
+  document.getElementById('result').textContent = `Stopped. Showing results for ${historyResults.length} set(s).`;
+  // reveal correct order on current displayed set visually
+  revealCorrectOrderFor(shuffled);
+}
+
+/* =========================
+   Show results table for all historyResults
+   ========================= */
+function showFullResultsTable(historyArray){
+  const container = document.getElementById('fullResultsContainer');
+  container.innerHTML = '';
+  if (!historyArray || historyArray.length === 0) {
+    container.innerHTML = '<div class="small">No results yet.</div>';
+    return;
+  }
+
+  let totalCorrect = 0;
+  const table = document.createElement('table');
+  table.className = 'results';
+  const thead = document.createElement('thead');
+  thead.innerHTML = `<tr>
+    <th>Set #</th>
+    <th>Time</th>
+    <th>Displayed (order shown)</th>
+    <th>Your Selection (order clicked)</th>
+    <th>Correct Order</th>
+    <th>Correct?</th>
+  </tr>`;
+  table.appendChild(thead);
+  const tbody = document.createElement('tbody');
+
+  historyArray.forEach((snap, idx) => {
+    const tr = document.createElement('tr');
+    const correctMark = snap.isFullyCorrect ? '✅' : '❌';
+    if (snap.isFullyCorrect) totalCorrect++;
+    tr.innerHTML = `<td>${snap.setIndex}</td>
+      <td>${snap.timestamp}</td>
+      <td>${escapeHtml(snap.displayedExpressions.join(' → '))}</td>
+      <td>${escapeHtml(snap.selectedExpressions.join(' → ') || '(none)')}</td>
+      <td>${escapeHtml(snap.correctOrderExpressions.join(' → '))}</td>
+      <td style="font-weight:700">${correctMark}</td>`;
+    tbody.appendChild(tr);
+  });
+
+  table.appendChild(tbody);
+  const summary = document.createElement('div');
+  summary.className = 'small';
+  summary.style.marginTop = '12px';
+  summary.innerHTML = `<strong>Summary:</strong> Sets played: ${historyArray.length} • Correct sets: ${totalCorrect} • Level: ${level}`;
+
+  container.appendChild(table);
+  container.appendChild(summary);
+}
+
+/* reveal correct order numbers on displayed bubbles */
+function revealCorrectOrderFor(displayed){
+  const sorted = [...displayed].sort((a,b)=> a.answer - b.answer);
+  document.querySelectorAll('.bubble').forEach(b=>{
+    const id = parseInt(b.dataset.id,10);
+    const idx = sorted.findIndex(p=>p.id === id);
+    if (idx !== -1) {
+      b.querySelector('.order-number').textContent = idx + 1;
+      b.classList.remove('selected','revealed-incorrect');
+      b.classList.add('revealed-correct');
+    }
+  });
+}
+
+/* sanitize */
+function escapeHtml(s){
+  if (!s) return '';
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+/* =========================
+   Button wiring
+   ========================= */
+document.getElementById('startBtn').addEventListener('click', ()=> start());
+document.getElementById('stopBtn').addEventListener('click', ()=> stop());
+document.getElementById('newBtn').addEventListener('click', ()=> newSetManual());
+
+/* =========================
+   Initialize (show a non-running first set)
+   ========================= */
+(function init(){
+  problems = generateProblems(level);
+  shuffled = shuffleArray(problems);
+  renderSet(shuffled);
+  timeLeft = TIME_PER_SET;
+  updateTimerDisplay();
+  document.getElementById('result').textContent = 'Press Start to begin the timed run.';
+})();
+</script>
+</body>
+</html>
